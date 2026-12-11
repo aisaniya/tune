@@ -150,7 +150,7 @@ fn draw_about_content(frame: &mut Frame, app: &App, area: Rect) {
 
     // 3. Tagline & Author
     let author = if info.author.is_empty() {
-        "Asniya (@aimy1)"
+        "Asniya (@aisaniya)"
     } else {
         info.author.as_str()
     };
@@ -170,7 +170,7 @@ fn draw_about_content(frame: &mut Frame, app: &App, area: Rect) {
         .links
         .get("github_url")
         .map(|s| s.as_str())
-        .unwrap_or("https://github.com/aimy1/tune");
+        .unwrap_or("https://github.com/aisaniya/tune");
     lines.push(Line::from(Span::styled(
         repo_url.to_string(),
         Style::default()

@@ -87,15 +87,15 @@ mod tests {
         let info = about_info();
         assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         assert!(!info.description.is_empty());
-        assert_eq!(info.author, "Asniya (@aimy1)");
+        assert_eq!(info.author, "Asniya (@aisaniya)");
         assert_eq!(info.license, "GNU AGPL-3.0");
         assert_eq!(
             info.links.get("github_url").map(|s| s.as_str()),
-            Some("https://github.com/aimy1/tune")
+            Some("https://github.com/aisaniya/tune")
         );
         assert_eq!(
             info.links.get("issues_url").map(|s| s.as_str()),
-            Some("https://github.com/aimy1/tune/issues")
+            Some("https://github.com/aisaniya/tune/issues")
         );
         assert!(!info.braille_images.is_empty());
     }

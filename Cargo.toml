@@ -1,6 +1,6 @@
 [package]
 name = "tune"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 
 [dependencies]
@@ -29,10 +29,10 @@ base64 = "0.22"
 ureq = { version = "3", features = ["json"] }
 chromaprint = "0.2"
 
-# 标准 较高 极高 mp3
+# 标准 较高 极高 mp3 / m4a / ogg
 # 无损 Hi-Res 高清环绕声 flac !VIP
 # 沉浸环绕声 杜比全景声 超清母带 flac !SVIP
-symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac"] }
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "aac", "isomp4", "ogg", "vorbis", "pcm", "wav"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mpris = "2.0"

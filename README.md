@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/aimy1/tune/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="License MIT" /></a>
-  <a href="https://github.com/aimy1/tune/releases"><img src="https://img.shields.io/badge/Release-v0.7.2-success.svg?style=flat-square" alt="Release v0.7.2" /></a>
+  <a href="https://github.com/aisaniya/tune/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg?style=flat-square" alt="License AGPL-3.0" /></a>
+  <a href="https://github.com/aisaniya/tune/releases"><img src="https://img.shields.io/badge/Release-v0.7.3-success.svg?style=flat-square" alt="Release v0.7.3" /></a>
   <img src="https://img.shields.io/badge/Rust-2024%20Edition-orange.svg?style=flat-square" alt="Rust Edition" />
   <img src="https://img.shields.io/badge/Platform-Linux-lightgrey.svg?style=flat-square" alt="Platform Linux" />
   <img src="https://img.shields.io/badge/Ratatui-v0.30-red.svg?style=flat-square" alt="Ratatui Version" />
@@ -106,7 +106,7 @@
 
 ```bash
 # 1. 克隆代码仓库
-git clone https://github.com/aimy1/tune.git
+git clone https://github.com/aisaniya/tune.git
 cd tune
 
 # 2. 进行 Release 优化编译

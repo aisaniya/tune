@@ -1,12 +1,12 @@
 cff-version: 1.2.0
 message: "If you use Tune in your work, please cite this repository."
 title: "Tune (Customized Netease Music Player)"
-version: "0.1.0"
+version: "0.7.3"
 license: "AGPL-3.0-only"
 authors:
-  - name: "fd"
-repository-code: "https://github.com/fd/tune"
-url: "https://github.com/fd/tune"
+  - name: "Asniya (@aisaniya)"
+repository-code: "https://github.com/aisaniya/tune"
+url: "https://github.com/aisaniya/tune"
 keywords:
   - "Rust"
   - "TUI"
