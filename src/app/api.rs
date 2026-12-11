@@ -273,34 +273,68 @@ impl ApiState {
         song_id: &str,
         level: &str,
     ) -> Result<String> {
-        let response = self.song_url_v1(song_id, level).await?;
-        if let Some(url) = response
-            .body
-            .pointer("/data/0/url")
-            .and_then(|value| value.as_str())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return Ok(url.to_string());
+        let mut last_err: Option<anyhow::Error> = None;
+
+        // Try requested level first, then downgrade to widely available levels if empty or errored.
+        let mut levels: Vec<&str> = vec![level];
+        if level != "exhigh" && level != "standard" && level != "higher" {
+            levels.push("exhigh");
+        }
+        if level != "standard" {
+            levels.push("standard");
+        }
+
+        for candidate in levels {
+            match self.song_url_v1(song_id, candidate).await {
+                Ok(response) => {
+                    if let Some(url) = response
+                        .body
+                        .pointer("/data/0/url")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        return Ok(url.to_string());
+                    }
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
         }
 
         // Keep backward compatibility for songs that only expose legacy stream URLs.
-        let fallback = self.song_url(song_id).await?;
-        if let Some(url) = fallback
-            .body
-            .pointer("/data/0/url")
-            .and_then(|value| value.as_str())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return Ok(url.to_string());
+        match self.song_url(song_id).await {
+            Ok(fallback) => {
+                if let Some(url) = fallback
+                    .body
+                    .pointer("/data/0/url")
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    return Ok(url.to_string());
+                }
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
         }
 
-        Err(anyhow!(
-            "song stream url not found for id {} at level {}",
-            song_id,
-            level
-        ))
+        if let Some(err) = last_err {
+            Err(anyhow!(
+                "song stream url not found for id {} at level {}: {}",
+                song_id,
+                level,
+                err
+            ))
+        } else {
+            Err(anyhow!(
+                "song stream url not found for id {} at level {}",
+                song_id,
+                level
+            ))
+        }
     }
 
     pub async fn vip_info(&mut self) -> Result<ApiResponse> {

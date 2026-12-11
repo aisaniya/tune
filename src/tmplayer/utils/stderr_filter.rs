@@ -54,14 +54,22 @@ pub fn install_alsa_stderr_filter() {
         // Move read_fd into Rust File.
         let reader_file = File::from_raw_fd(read_fd);
 
+        const MAX_STDERR_LOG_BYTES: u64 = 1024 * 1024;
         let log_file = directories::BaseDirs::new().and_then(|d| {
             let log_dir = d.cache_dir().join("tune");
             let _ = std::fs::create_dir_all(&log_dir);
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log_dir.join("tune_stderr.log"))
-                .ok()
+            let log_path = log_dir.join("tune_stderr.log");
+            let truncate = std::fs::metadata(&log_path)
+                .map(|m| m.len() > MAX_STDERR_LOG_BYTES)
+                .unwrap_or(false);
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true).write(true);
+            if truncate {
+                opts.truncate(true);
+            } else {
+                opts.append(true);
+            }
+            opts.open(log_path).ok()
         });
 
         thread::spawn(move || {

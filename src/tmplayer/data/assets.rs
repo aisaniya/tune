@@ -2,6 +2,11 @@ use anyhow::{Context, Result};
 use directories::BaseDirs;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Once;
+
+static TMPLAYER_ASSETS_INITIALIZED: Once = Once::new();
+static TMPLAYER_NOCTALIA_APPLY_TRIED: Once = Once::new();
 
 const ENV_ASSET_DIR: &str = "TMPLAYER_ASSET_DIR";
 
@@ -22,14 +27,18 @@ pub fn resolve_asset_root() -> PathBuf {
     if let Some(sys) = system_config_root() {
         // Always use the OS-level config directory: <config_dir>/tmplayer
         // Best-effort migration from legacy local .config, to avoid losing prior settings.
-        let _ = migrate_legacy_local_assets(&sys);
-        let _ = ensure_all_assets(&sys);
+        TMPLAYER_ASSETS_INITIALIZED.call_once(|| {
+            let _ = migrate_legacy_local_assets(&sys);
+            let _ = ensure_all_assets(&sys);
+        });
         return sys;
     }
 
     // Fallback only when the OS config directory cannot be determined.
     let local = local_config_root();
-    let _ = ensure_all_assets(&local);
+    TMPLAYER_ASSETS_INITIALIZED.call_once(|| {
+        let _ = ensure_all_assets(&local);
+    });
     local
 }
 
@@ -171,9 +180,14 @@ accent3 = "{{colors.tertiary.default.hex}}"
 
     let noctalia_target = tune_root.join("themes/noctalia.toml");
     if !noctalia_target.is_file() {
-        let _ = std::process::Command::new("noctalia")
-            .args(["msg", "templates-apply"])
-            .status();
+        TMPLAYER_NOCTALIA_APPLY_TRIED.call_once(|| {
+            let _ = std::process::Command::new("noctalia")
+                .args(["msg", "templates-apply"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
     }
 
     Ok(())

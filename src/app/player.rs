@@ -28,6 +28,7 @@ pub struct AudioPlayer {
     cache_dir: PathBuf,
     current_song_id: Option<String>,
     current_file_path: Option<PathBuf>,
+    current_tmp_path: Option<PathBuf>,
     total_duration: Option<Duration>,
     paused_position: Duration,
     started_at: Option<Instant>,
@@ -60,6 +61,7 @@ impl AudioPlayer {
             cache_dir,
             current_song_id: None,
             current_file_path: None,
+            current_tmp_path: None,
             total_duration: None,
             paused_position: Duration::from_secs(0),
             started_at: None,
@@ -82,8 +84,19 @@ impl AudioPlayer {
         if !is_nonempty_file(&file_path) {
             return Ok(false);
         }
-        self.play_from_file(song_id, file_path)?;
-        Ok(true)
+        match self.play_from_file(song_id, file_path.clone()) {
+            Ok(()) => Ok(true),
+            Err(err) => {
+                // Remove corrupted/truncated cached audio so caller can fall back to streaming.
+                log::warn!(
+                    "removing corrupted cached audio {}: {}",
+                    file_path.display(),
+                    err
+                );
+                let _ = fs::remove_file(&file_path);
+                Ok(false)
+            }
+        }
     }
 
     pub fn cached_song_path(&self, song_id: &str, quality_level: &str) -> PathBuf {
@@ -116,6 +129,7 @@ impl AudioPlayer {
         self.sink = Some(player);
         self.current_song_id = Some(song_id.to_string());
         self.current_file_path = Some(file_path);
+        self.current_tmp_path = None;
         self.total_duration = total_duration;
         self.paused_position = Duration::from_secs(0);
         self.started_at = Some(Instant::now());
@@ -123,20 +137,17 @@ impl AudioPlayer {
         Ok(())
     }
 
-    /// Play audio from a streaming reader that downloads while playing.
-    /// The streaming reader handles the background download.
-    /// Progress updates are pushed through `progress_rx`.
-    pub fn play_streaming(
+    /// Play audio from a pre-initialized streaming decoder (typically constructed on a blocking thread).
+    pub fn play_decoded_streaming(
         &mut self,
-        reader: StreamingReader,
+        decoder: Decoder<StreamingReader>,
         song_id: &str,
         cache_path: PathBuf,
+        tmp_path: PathBuf,
         progress_rx: Receiver<(u64, u64)>,
     ) -> Result<()> {
         self.ensure_output_device_sink()?;
 
-        let decoder = Decoder::new(reader)
-            .with_context(|| format!("decode streaming audio failed for {}", song_id))?;
         let total_duration = decoder.total_duration();
         let source = EqSource::new(decoder, self.eq_params.clone());
 
@@ -156,6 +167,7 @@ impl AudioPlayer {
         self.sink = Some(player);
         self.current_song_id = Some(song_id.to_string());
         self.current_file_path = Some(cache_path);
+        self.current_tmp_path = Some(tmp_path);
         self.total_duration = total_duration;
         self.paused_position = Duration::from_secs(0);
         self.started_at = Some(Instant::now());
@@ -224,6 +236,7 @@ impl AudioPlayer {
         self.progress_rx = None;
         self.current_song_id = None;
         self.current_file_path = None;
+        self.current_tmp_path = None;
         self.total_duration = None;
         self.paused_position = Duration::from_secs(0);
         self.started_at = None;
@@ -260,13 +273,10 @@ impl AudioPlayer {
 
         let path = if base_path.is_file() {
             base_path
+        } else if let Some(tmp) = self.current_tmp_path.clone().filter(|p| p.is_file()) {
+            tmp
         } else {
-            let part = base_path.with_extension("part");
-            if part.is_file() {
-                part
-            } else {
-                return Ok(());
-            }
+            return Ok(());
         };
 
         let target = Duration::from_secs_f32(total.as_secs_f32() * ratio);

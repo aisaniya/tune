@@ -440,13 +440,14 @@ impl ApiClient {
             serde_json::from_str(&text).unwrap_or(Value::String(text))
         };
 
-        let mut status = body
+        let raw_status = body
             .get("code")
             .and_then(|c| {
                 c.as_i64()
                     .or_else(|| c.as_str().and_then(|s| s.parse().ok()))
             })
             .unwrap_or(status_code);
+        let mut status = raw_status;
 
         // 特殊状态码视为 200
         if SPECIAL_STATUS_CODES.contains(&status) {
@@ -470,9 +471,12 @@ impl ApiClient {
             let msg = answer
                 .body
                 .get("msg")
+                .or_else(|| answer.body.get("message"))
                 .and_then(|m| m.as_str())
-                .unwrap_or("Unknown error")
-                .to_string();
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("Unknown error (raw_code={})", raw_status));
             Err(NcmError::from_api(status, msg))
         }
     }

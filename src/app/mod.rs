@@ -1717,6 +1717,7 @@ pub struct App {
     pub volume: f32,
     pub pre_mute_volume: Option<f32>,
     system_volume: Option<crate::tmplayer::utils::system_volume::SystemVolume>,
+    last_sysvol_poll_at: Option<Instant>,
     pub graphics_picker: Picker,
     pub desktop_lyrics_manager: DesktopLyricsManager,
     theme_file_mtime: Option<std::time::SystemTime>,
@@ -1745,7 +1746,8 @@ impl App {
             .unwrap_or(config.volume)
             .clamp(0.0, 1.0);
         let mut audio_player = AudioPlayer::new(&config);
-        audio_player.set_volume(volume);
+        // When system mixer controls volume, keep app-level stream gain at 1.0 to avoid double attenuation (v^2).
+        audio_player.set_volume(if system_volume.is_some() { 1.0 } else { volume });
 
         let mut headers = header::HeaderMap::new();
         headers.insert(
@@ -1861,6 +1863,7 @@ impl App {
             volume,
             pre_mute_volume: None,
             system_volume,
+            last_sysvol_poll_at: None,
             graphics_picker,
             desktop_lyrics_manager,
             theme_file_mtime,
@@ -2846,9 +2849,11 @@ impl App {
     pub fn set_volume(&mut self, volume: f32) {
         let v = volume.clamp(0.0, 1.0);
         self.volume = v;
-        self.audio_player.set_volume(v);
         if let Some(sysvol) = self.system_volume.as_ref() {
             let _ = sysvol.set(v);
+            self.audio_player.set_volume(1.0);
+        } else {
+            self.audio_player.set_volume(v);
         }
         self.config.volume = v;
     }
@@ -3556,11 +3561,17 @@ impl App {
     }
 
     async fn tick_audio(&mut self) {
-        if let Some(sysvol) = self.system_volume.as_ref() {
-            if let Ok(v) = sysvol.get() {
-                if (v - self.volume).abs() > 0.01 {
-                    self.volume = v;
-                    self.audio_player.set_volume(v);
+        let should_poll_sysvol = self
+            .last_sysvol_poll_at
+            .map(|t| t.elapsed() >= Duration::from_millis(300))
+            .unwrap_or(true);
+        if should_poll_sysvol {
+            self.last_sysvol_poll_at = Some(Instant::now());
+            if let Some(sysvol) = self.system_volume.as_ref() {
+                if let Ok(v) = sysvol.get() {
+                    if (v - self.volume).abs() > 0.01 {
+                        self.volume = v;
+                    }
                 }
             }
         }
@@ -3686,24 +3697,44 @@ impl App {
                         .await
                         {
                             Ok(reader) => {
-                                match self.audio_player.play_streaming(
-                                    reader,
-                                    &track.song_id,
-                                    cache_path,
-                                    progress_rx,
-                                ) {
-                                    Ok(()) => {
-                                        self.playback_state = PlaybackRuntimeState::Playing;
-                                        if announce {
-                                            self.set_runtime_status(format!(
-                                                "{}: {} - {}",
-                                                self.lang_text("正在播放", "Now Playing"),
-                                                enriched.title,
-                                                enriched.artist
-                                            ));
+                                let tmp_path = reader.tmp_path();
+                                let song_id_for_decode = track.song_id.clone();
+                                let decode_res = tokio::task::spawn_blocking(move || {
+                                    rodio::Decoder::new(reader).map_err(|e| {
+                                        anyhow!(
+                                            "decode streaming audio failed for {}: {}",
+                                            song_id_for_decode,
+                                            e
+                                        )
+                                    })
+                                })
+                                .await;
+
+                                match decode_res {
+                                    Ok(Ok(decoder)) => match self.audio_player.play_decoded_streaming(
+                                        decoder,
+                                        &track.song_id,
+                                        cache_path,
+                                        tmp_path,
+                                        progress_rx,
+                                    ) {
+                                        Ok(()) => {
+                                            self.playback_state = PlaybackRuntimeState::Playing;
+                                            if announce {
+                                                self.set_runtime_status(format!(
+                                                    "{}: {} - {}",
+                                                    self.lang_text("正在播放", "Now Playing"),
+                                                    enriched.title,
+                                                    enriched.artist
+                                                ));
+                                            }
                                         }
+                                        Err(err) => fail(err, self),
+                                    },
+                                    Ok(Err(err)) => fail(err, self),
+                                    Err(join_err) => {
+                                        fail(anyhow!("decode task failed: {}", join_err), self)
                                     }
-                                    Err(err) => fail(err, self),
                                 }
                             }
                             Err(err) => fail(err, self),

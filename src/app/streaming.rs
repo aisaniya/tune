@@ -6,53 +6,87 @@ use anyhow::{Context, Result, bail};
 use reqwest::Client;
 use std::fs::{File, OpenOptions};
 use std::io::{Error, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::watch::Sender;
 use tokio::task::AbortHandle;
-use tokio::time::sleep;
 
-/// A streaming reader that downloads data while allowing reads.
-/// Blocks on read() when the requested position hasn't been downloaded yet.
-pub struct StreamingReader {
-    /// Shared state between the reader and downloader
-    state: Arc<StreamingState>,
-    /// The file being written to and read from (shared with downloader)
-    file: File,
-    /// Temp path for cleanup on drop
-    tmp_path: PathBuf,
-    /// Handle to cancel writer
-    writer: AbortHandle,
+static STREAM_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum DownloadStatus {
+    #[default]
+    InProgress,
+    Done,
+    Error,
 }
 
 #[derive(Default)]
+struct StreamingProgress {
+    /// How many bytes have been written to the temp file.
+    downloaded: u64,
+    /// Total content length (0 if unknown until download finishes).
+    total: u64,
+    /// Download lifecycle status.
+    status: DownloadStatus,
+    /// Error message when `status == DownloadStatus::Error`.
+    error: Option<String>,
+}
+
 struct StreamingState {
-    /// How many bytes have been written to the file
-    downloaded: AtomicU64,
-    /// Total content length (0 if unknown until headers parsed)
-    total: AtomicU64,
-    /// Mutex + Condvar for efficient blocking waits
+    progress: Mutex<StreamingProgress>,
     condvar: Condvar,
-    /// Mutex to serialize file operations
-    file_lock: Mutex<()>,
-    /// Whether download has completed or failed
-    done: AtomicU64, // 0 = in_progress, 1 = done, 2 = error
-    /// Error message if done == 2
-    error: Mutex<Option<String>>,
+}
+
+impl StreamingState {
+    fn new() -> Self {
+        Self {
+            progress: Mutex::new(StreamingProgress::default()),
+            condvar: Condvar::new(),
+        }
+    }
+
+    fn lock_progress(&self) -> MutexGuard<'_, StreamingProgress> {
+        self.progress.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A streaming reader that downloads data while allowing reads.
+/// Blocks on read()/seek() when the requested position hasn't been downloaded yet.
+pub struct StreamingReader {
+    /// Shared state between the reader and downloader.
+    state: Arc<StreamingState>,
+    /// Dedicated read handle on the temp file (independent cursor from writer).
+    file: File,
+    /// Unique temp path for cleanup on drop.
+    tmp_path: PathBuf,
+    /// Handle to cancel background writer on drop.
+    writer: AbortHandle,
 }
 
 impl Drop for StreamingReader {
     fn drop(&mut self) {
         self.writer.abort();
 
-        // Clean up temp file if download not complete
-        let done = self.state.done.load(Ordering::SeqCst);
-        if done != 1 {
+        // Clean up temp file if download did not complete and rename.
+        let status = self.state.lock_progress().status;
+        if status != DownloadStatus::Done {
             let _ = std::fs::remove_file(&self.tmp_path);
         }
     }
+}
+
+fn make_unique_tmp_path(cache_path: &Path) -> PathBuf {
+    let seq = STREAM_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = cache_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("stream");
+    let tmp_name = format!("{}.part.{}.{}", file_name, pid, seq);
+    cache_path.with_file_name(tmp_name)
 }
 
 impl StreamingReader {
@@ -65,13 +99,12 @@ impl StreamingReader {
         cookie: Option<&str>,
         progress_tx: Sender<(u64, u64)>,
     ) -> Result<Self> {
-        let state = Arc::new(StreamingState::default());
+        let state = Arc::new(StreamingState::new());
 
-        // Create temp file
         if let Some(parent) = cache_path.parent() {
             std::fs::create_dir_all(parent).context("create streaming cache dir")?;
         }
-        let tmp_path = cache_path.with_extension("part");
+        let tmp_path = make_unique_tmp_path(&cache_path);
         let file = OpenOptions::new()
             .create(true)
             .write(true)
@@ -80,7 +113,6 @@ impl StreamingReader {
             .open(&tmp_path)
             .context("create streaming temp file")?;
 
-        // Start background download
         let download = download_streaming(
             http.clone(),
             url.to_string(),
@@ -94,71 +126,117 @@ impl StreamingReader {
         let state_clone = state.clone();
         let hnd = tokio::spawn(async move {
             if let Err(e) = download.await {
-                let mut err = state.error.lock().unwrap();
-                *err = Some(e.to_string());
-                state.done.store(2, Ordering::SeqCst);
+                let mut prog = state.lock_progress();
+                prog.error = Some(e.to_string());
+                prog.status = DownloadStatus::Error;
                 state.condvar.notify_all();
             }
         });
 
-        let reader = Self {
+        Ok(Self {
             state: state_clone,
             file,
             tmp_path,
             writer: hnd.abort_handle(),
-        };
-
-        Ok(reader)
+        })
     }
 
-    /// Wait efficiently until position is available or download completes/fails.
+    pub fn tmp_path(&self) -> PathBuf {
+        self.tmp_path.clone()
+    }
+
+    /// Wait until at least one byte at `pos` is available, or download completes/fails.
     fn wait_for_position(&self, pos: u64) -> std::io::Result<()> {
-        let mut file_lock = self.state.file_lock.lock().unwrap();
-
+        let mut prog = self.state.lock_progress();
         loop {
-            let downloaded = self.state.downloaded.load(Ordering::SeqCst);
-            let done = self.state.done.load(Ordering::SeqCst);
-
-            if done == 1 && pos >= downloaded {
-                // Download complete and we've read all data
-                return Ok(());
-            }
-            if done == 2 {
-                let err = self.state.error.lock().unwrap();
-                if let Some(msg) = err.as_ref() {
-                    return Err(Error::other(msg.clone()));
+            match prog.status {
+                DownloadStatus::Done => return Ok(()),
+                DownloadStatus::Error => {
+                    let msg = prog
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "download failed".to_string());
+                    return Err(Error::other(msg));
                 }
-                return Err(Error::other("download failed"));
+                DownloadStatus::InProgress => {
+                    if pos < prog.downloaded {
+                        return Ok(());
+                    }
+                    prog = self
+                        .state
+                        .condvar
+                        .wait_timeout(prog, Duration::from_secs(1))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
             }
-            if pos < downloaded {
-                // Data at position is available
-                return Ok(());
-            }
+        }
+    }
 
-            // Block efficiently until notified
-            file_lock = self
-                .state
-                .condvar
-                .wait_timeout(file_lock, Duration::from_secs(1))
-                .unwrap()
-                .0;
+    /// Wait until `target_pos` is within downloaded bounds (for Seek).
+    fn wait_until_downloaded(&self, target_pos: u64) -> std::io::Result<()> {
+        let mut prog = self.state.lock_progress();
+        loop {
+            match prog.status {
+                DownloadStatus::Done => return Ok(()),
+                DownloadStatus::Error => {
+                    let msg = prog
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "download failed".to_string());
+                    return Err(Error::other(msg));
+                }
+                DownloadStatus::InProgress => {
+                    if target_pos <= prog.downloaded {
+                        return Ok(());
+                    }
+                    prog = self
+                        .state
+                        .condvar
+                        .wait_timeout(prog, Duration::from_secs(1))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+            }
+        }
+    }
+
+    /// Wait until total length is known (either from Content-Length or completion).
+    fn wait_for_total_size(&self) -> std::io::Result<u64> {
+        let mut prog = self.state.lock_progress();
+        loop {
+            match prog.status {
+                DownloadStatus::Done => return Ok(prog.downloaded),
+                DownloadStatus::Error => {
+                    let msg = prog
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "download failed".to_string());
+                    return Err(Error::other(msg));
+                }
+                DownloadStatus::InProgress => {
+                    if prog.total > 0 {
+                        return Ok(prog.total);
+                    }
+                    prog = self
+                        .state
+                        .condvar
+                        .wait_timeout(prog, Duration::from_secs(1))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+            }
         }
     }
 }
 
 impl Read for StreamingReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        // Wait for data to be available at current position
-        let pos = {
-            let _guard = self.state.file_lock.lock().unwrap();
-            self.file.stream_position()?
-        };
-
-        // Efficiently wait for data at this position
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let pos = self.file.stream_position()?;
         self.wait_for_position(pos)?;
-
-        // Now read under lock
-        let _guard = self.state.file_lock.lock().unwrap();
         self.file.read(buf)
     }
 }
@@ -167,62 +245,31 @@ impl Seek for StreamingReader {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
         let new_pos = match pos {
             SeekFrom::Start(p) => p,
-            SeekFrom::End(p) => {
-                // Wait for download to complete to know total size
-                loop {
-                    let done = self.state.done.load(Ordering::SeqCst);
-                    if done == 1 {
-                        let total = self.state.total.load(Ordering::SeqCst);
-                        break total.wrapping_add_signed(p);
-                    }
-                    if done == 2 {
-                        return Err(std::io::Error::other("download failed"));
-                    }
-
-                    // Efficiently wait for download to complete
-                    let mut file_lock = self.state.file_lock.lock().unwrap();
-                    file_lock = self
-                        .state
-                        .condvar
-                        .wait_timeout(file_lock, Duration::from_secs(1))
-                        .unwrap()
-                        .0;
+            SeekFrom::End(offset) => {
+                let total = self.wait_for_total_size()?;
+                let target = total as i128 + offset as i128;
+                if target < 0 {
+                    return Err(Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "invalid seek to a negative position",
+                    ));
                 }
+                target as u64
             }
-            SeekFrom::Current(p) => {
-                let _guard = self.state.file_lock.lock().unwrap();
+            SeekFrom::Current(offset) => {
                 let current = self.file.stream_position()?;
-                current.wrapping_add_signed(p)
+                let target = current as i128 + offset as i128;
+                if target < 0 {
+                    return Err(Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "invalid seek to a negative position",
+                    ));
+                }
+                target as u64
             }
         };
 
-        // Wait for the target position if it's beyond downloaded data
-        loop {
-            let downloaded = self.state.downloaded.load(Ordering::SeqCst);
-            let done = self.state.done.load(Ordering::SeqCst);
-
-            if done == 1 {
-                // Download done, any position is valid
-                break;
-            }
-            if done == 2 {
-                return Err(Error::other("download failed"));
-            }
-            if new_pos <= downloaded {
-                break;
-            }
-
-            // Efficiently wait for data
-            let mut file_lock = self.state.file_lock.lock().unwrap();
-            file_lock = self
-                .state
-                .condvar
-                .wait_timeout(file_lock, Duration::from_secs(1))
-                .unwrap()
-                .0;
-        }
-
-        let _guard = self.state.file_lock.lock().unwrap();
+        self.wait_until_downloaded(new_pos)?;
         self.file.seek(SeekFrom::Start(new_pos))
     }
 }
@@ -241,62 +288,124 @@ async fn download_streaming(
         request = request.header("Cookie", cookie);
     }
     let response = request.send().await.context("send streaming request")?;
-
-    let total = response.content_length().unwrap_or(0);
-    state.total.store(total, Ordering::SeqCst);
-
     let mut response = response
         .error_for_status()
         .context("streaming response status")?;
 
-    // Open file with append mode
-    let mut file = {
-        let _guard = state.file_lock.lock().unwrap();
-        OpenOptions::new()
-            .append(true)
-            .open(&tmp_path)
-            .context("open streaming temp file for write")?
-    };
+    let expected_total = response.content_length().unwrap_or(0);
+    {
+        let mut prog = state.lock_progress();
+        prog.total = expected_total;
+        state.condvar.notify_all();
+    }
+
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(&tmp_path)
+        .context("open streaming temp file for write")?;
 
     let mut downloaded: u64 = 0;
 
     loop {
         let chunk = match response.chunk().await {
             Ok(Some(chunk)) => chunk,
-            Ok(None) => break, // EOF
-            Err(e) if e.is_timeout() || e.is_connect() => {
-                sleep(Duration::from_millis(10)).await;
-                continue;
-            }
+            Ok(None) => break,
             Err(e) => bail!("download chunk error: {}", e),
         };
 
         if chunk.is_empty() {
-            break;
+            continue;
         }
 
-        // Must hold lock when writing to ensure atomic append and proper read visibility
+        file.write_all(&chunk).context("write streaming chunk")?;
+        file.flush().context("flush streaming chunk")?;
+
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
         {
-            let _guard = state.file_lock.lock().unwrap();
-            file.write_all(&chunk).context("write streaming chunk")?;
-            file.flush().context("flush streaming chunk")?;
+            let mut prog = state.lock_progress();
+            prog.downloaded = downloaded;
+            let _ = progress_tx.send((downloaded, prog.total));
+            state.condvar.notify_all();
         }
+    }
 
-        downloaded = downloaded.wrapping_add(chunk.len() as u64);
-        state.downloaded.store(downloaded, Ordering::SeqCst);
-        let _ = progress_tx.send((downloaded, state.total.load(Ordering::SeqCst)));
+    if downloaded == 0 {
+        bail!("downloaded audio stream is empty");
+    }
+    if expected_total > 0 && downloaded < expected_total {
+        bail!(
+            "incomplete audio download: got {} of {} bytes",
+            downloaded,
+            expected_total
+        );
+    }
+
+    drop(file);
+    std::fs::rename(&tmp_path, &cache_path).context("rename streaming temp file")?;
+
+    {
+        let mut prog = state.lock_progress();
+        prog.downloaded = downloaded;
+        prog.total = downloaded;
+        prog.status = DownloadStatus::Done;
+        let _ = progress_tx.send((downloaded, downloaded));
         state.condvar.notify_all();
     }
 
-    // Rename to final cache path (do this with lock held to ensure no readers in middle of read)
-    {
-        let _guard = state.file_lock.lock().unwrap();
-        drop(file);
-        std::fs::rename(&tmp_path, cache_path).context("rename streaming temp file")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_unique_tmp_path_differs_per_call() {
+        let base = PathBuf::from("/tmp/12345__exhigh.audio");
+        let p1 = make_unique_tmp_path(&base);
+        let p2 = make_unique_tmp_path(&base);
+        assert_ne!(p1, p2);
+        assert_eq!(p1.parent(), base.parent());
     }
 
-    state.done.store(1, Ordering::SeqCst);
-    state.condvar.notify_all();
+    #[test]
+    fn test_streaming_reader_wait_wakes_on_completion_and_end_seek() {
+        let dir = std::env::temp_dir().join(format!("tune_stream_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let tmp_path = dir.join("sample.part");
+        let payload = b"hello-streaming-audio-bytes";
+        std::fs::write(&tmp_path, payload).unwrap();
 
-    Ok(())
+        let state = Arc::new(StreamingState::new());
+        {
+            let mut prog = state.lock_progress();
+            prog.downloaded = payload.len() as u64;
+            prog.total = 0; // simulate chunked response without Content-Length
+            prog.status = DownloadStatus::Done;
+        }
+
+        let file = File::open(&tmp_path).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let hnd = rt.spawn(async {});
+        let mut reader = StreamingReader {
+            state,
+            file,
+            tmp_path: tmp_path.clone(),
+            writer: hnd.abort_handle(),
+        };
+
+        // SeekFrom::End(0) should return downloaded length even when Content-Length was 0.
+        let end_pos = reader.seek(SeekFrom::End(0)).unwrap();
+        assert_eq!(end_pos, payload.len() as u64);
+
+        // SeekFrom::Start(0) and read back full payload.
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, payload);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

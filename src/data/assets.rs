@@ -2,6 +2,11 @@ use anyhow::{Context, Result};
 use directories::BaseDirs;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Once;
+
+static ASSETS_INITIALIZED: Once = Once::new();
+static NOCTALIA_APPLY_TRIED: Once = Once::new();
 
 const ENV_ASSET_DIR: &str = "TUNE_ASSET_DIR";
 
@@ -20,13 +25,17 @@ pub fn resolve_asset_root() -> PathBuf {
     }
 
     if let Some(system_root) = system_config_root() {
-        let _ = migrate_legacy_local_assets(&system_root);
-        let _ = ensure_all_assets(&system_root);
+        ASSETS_INITIALIZED.call_once(|| {
+            let _ = migrate_legacy_local_assets(&system_root);
+            let _ = ensure_all_assets(&system_root);
+        });
         return system_root;
     }
 
     let fallback = legacy_local_root();
-    let _ = ensure_all_assets(&fallback);
+    ASSETS_INITIALIZED.call_once(|| {
+        let _ = ensure_all_assets(&fallback);
+    });
     fallback
 }
 
@@ -152,9 +161,14 @@ accent3 = "{{colors.tertiary.default.hex}}"
 
     let noctalia_target = tune_root.join("themes/noctalia.toml");
     if !noctalia_target.is_file() {
-        let _ = std::process::Command::new("noctalia")
-            .args(["msg", "templates-apply"])
-            .status();
+        NOCTALIA_APPLY_TRIED.call_once(|| {
+            let _ = std::process::Command::new("noctalia")
+                .args(["msg", "templates-apply"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
     }
 
     Ok(())
