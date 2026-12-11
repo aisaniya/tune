@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Tune
+GenericName=Music Player
+GenericName[zh_CN]=网易云音乐播放器
+Comment=A fast, modern TUI music player for NetEase Cloud Music
+Comment[zh_CN]=现代 · 极简 · 高性能的网易云音乐终端播放器
+Exec=tune
+Icon=tune
+Terminal=true
+Type=Application
+StartupWMClass=tune
+Categories=Audio;Music;Player;AudioVideo;ConsoleOnly;
+Keywords=music;player;netease;tui;audio;

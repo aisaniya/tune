@@ -118,6 +118,7 @@ def get_total_screen_bounds(display):
 class DesktopLyricsWindow(Gtk.Window):
     def __init__(self, state_path):
         super().__init__(title='Tune Desktop Lyrics')
+        self.set_icon_name('tune')
         self.state_path = state_path
         self.pos_path = os.path.join(os.path.dirname(state_path), 'desktop_lyric_pos.json')
 

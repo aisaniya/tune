@@ -63,6 +63,7 @@ mod imp {
                 let local = LocalSet::new();
                 local.block_on(&rt, async move {
                     let player = match Player::builder("tune")
+                        .desktop_entry("tune")
                         .can_play(true)
                         .can_pause(true)
                         .can_seek(true)
