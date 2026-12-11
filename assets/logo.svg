@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="tune logo">
+  <defs>
+    <!-- Catppuccin Mocha surface gradient -->
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#232436" />
+      <stop offset="50%" stop-color="#1E1E2E" />
+      <stop offset="100%" stop-color="#181825" />
+    </linearGradient>
+
+    <!-- Subtle inner border highlight -->
+    <linearGradient id="border-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#45475A" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#313244" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#45475A" stop-opacity="0.6" />
+    </linearGradient>
+
+    <!-- Signature Catppuccin Mocha accent gradient: Blue -> Lavender -> Mauve -> Pink -->
+    <linearGradient id="accent-grad" x1="110" y1="260" x2="405" y2="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#89B4FA" />
+      <stop offset="35%" stop-color="#B4BEFE" />
+      <stop offset="65%" stop-color="#CBA6F7" />
+      <stop offset="100%" stop-color="#F38BA8" />
+    </linearGradient>
+
+    <!-- Soft neon glow filter -->
+    <filter id="soft-glow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="12" result="blur" />
+      <feColorMatrix
+        in="blur"
+        type="matrix"
+        values="1 0 0 0 0
+                0 1 0 0 0
+                0 0 1 0 0
+                0 0 0 0.45 0"
+        result="softBlur"
+      />
+      <feMerge>
+        <feMergeNode in="softBlur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Rounded squircle app icon container -->
+  <rect x="20" y="20" width="472" height="472" rx="112" ry="112" fill="url(#bg-grad)" stroke="url(#border-grad)" stroke-width="4" />
+
+  <!-- Emblem: Terminal prompt (>_) + Equalizer bars + Musical eighth-note -->
+  <g filter="url(#soft-glow)">
+    <!-- Terminal chevron ">" -->
+    <path
+      d="M 122 252 L 178 308 L 122 364"
+      fill="none"
+      stroke="url(#accent-grad)"
+      stroke-width="30"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+
+    <!-- Equalizer bar 1 (short) -->
+    <rect x="214" y="250" width="30" height="78" rx="15" fill="url(#accent-grad)" />
+
+    <!-- Equalizer bar 2 (medium) -->
+    <rect x="266" y="208" width="30" height="120" rx="15" fill="url(#accent-grad)" />
+
+    <!-- Equalizer bar 3 + eighth-note flag -->
+    <path
+      d="M 318 130
+         C 318 122, 324 116, 332 116
+         L 344 116
+         C 349 116, 353 120, 354 125
+         C 358 148, 372 160, 396 163
+         C 402 164, 406 169, 406 175
+         L 406 184
+         C 406 190, 401 195, 395 195
+         C 375 194, 359 187, 348 175
+         L 348 313
+         C 348 321.284, 341.284 328, 333 328
+         C 324.716 328, 318 321.284, 318 313
+         Z"
+      fill="url(#accent-grad)"
+    />
+
+    <!-- Terminal underscore "_" -->
+    <rect x="200" y="356" width="154" height="26" rx="7" fill="url(#accent-grad)" />
+  </g>
+</svg>

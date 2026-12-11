@@ -1,6 +1,8 @@
 <div align="center">
 
-# 󰎆 tune
+<img src="assets/logo.svg" alt="tune logo" width="128" />
+
+# tune
 
 <p align="center">
   <strong>现代 · 极简 · 高性能的网易云音乐终端 (TUI) 播放器</strong>
